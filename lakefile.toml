@@ -1,0 +1,10 @@
+name = "sparql-algebra-formalization"
+version = "0.1.0"
+defaultTargets = ["sparql-algebra-formalization"]
+
+[[lean_lib]]
+name = "SparqlAlgebraFormalization"
+
+[[lean_exe]]
+name = "sparql-algebra-formalization"
+root = "Main"
