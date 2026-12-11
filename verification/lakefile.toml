@@ -1,0 +1,25 @@
+name = "sparql-opt-verification"
+version = "0.1.0"
+defaultTargets = ["SparqlOptCore", "SparqlOptVerification"]
+
+# Aeneas standard library (the Lean backend); keep `rev` in sync with the
+# Aeneas/Charon binaries used by `extract.sh`.
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+rev = "0a8562fa5bf989a4ecfd7d89af51f6b70509142b"
+subDir = "backends/lean"
+
+# The reference implementation and its correctness proof.
+[[require]]
+name = "sparql-algebra-formalization"
+path = ".."
+
+# Lean code generated from `rust/core` by Charon + Aeneas (do not edit).
+[[lean_lib]]
+name = "SparqlOptCore"
+globs = ["SparqlOptCore.+"]
+
+# Refinement proofs: the extracted code computes the reference optimizer.
+[[lean_lib]]
+name = "SparqlOptVerification"

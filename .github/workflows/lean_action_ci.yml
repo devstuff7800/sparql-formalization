@@ -12,3 +12,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: leanprover/lean-action@v1
+
+  # Proof that the Aeneas translation of rust/core computes the reference optimizer.
+  verification:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: verification
+          use-mathlib-cache: true
+
+  rust:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Test
+        working-directory: rust
+        run: cargo test --release
+      - name: Build WebAssembly
+        working-directory: rust
+        run: cargo build --release --target wasm32-unknown-unknown -p sparql-optimizer --features wasm

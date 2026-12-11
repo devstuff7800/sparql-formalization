@@ -21,6 +21,11 @@ Build with `lake build`.
 | `Lemma4.lean`     | (FElimI), (FElimII) |
 | `Figure1.lean`    | The rules of [SML08] Fig. 1, each derived from its Fig. 2 counterpart |
 | `Examples.lean`   | Worked rewrites, including Example 9 of [SML10] |
+| `Optimizer/Semantics.lean`  | Algebra of the optimizer: SPARQL 1.1 `LeftJoin` with condition, `MINUS`, `Extend`, `Filter`, opaque expressions and black-box leaves (`Pat`, `Pat.eval`, `Pat.pv`, `Pat.cv`) |
+| `Optimizer/ProjLemmas.lean` | Projection lemmas behind the rewrites: drop an `OPTIONAL` (`mLeftJoinP_drop`, `Figure2.OptElim`), remove a projection (`mProject_elim`, `Figure2.PElim`), drop a `BIND` (`mExtend_elim`) |
+| `Optimizer/Optimize.lean`   | The reference optimizer `opt` and its correctness theorem `opt_correct` |
+
+The query optimizer is described in [its own section](#verified-query-optimizer).
 
 ## Using the rules
 
@@ -51,3 +56,89 @@ These are documented in detail at the top of `Algebra.lean`.
 * **Filters are two-valued** ([SML10] Def. 10). SPARQL 1.1 (§17.2) makes an unbound variable
   an error, so `¬(?x = c)` with `?x` unbound is *true* here and *error* (the solution is
   dropped) in SPARQL 1.1.
+
+## Verified query optimizer
+
+The optimizations of `query-util.ts` in
+[multicardinal-table](https://github.com/LUMII-Syslab/multicardinal-table/blob/master/src/query-util.ts),
+dropping useless `OPTIONAL`s and flattening subqueries, are reimplemented and verified in
+three layers:
+
+| Directory | Contents |
+|-----------|----------|
+| `SparqlAlgebraFormalization/Optimizer/` | Reference implementation `SparqlAlgebra.Opt.opt` in Lean and its correctness proof |
+| `rust/core/` | Crate `sparql-opt-core`: the same optimizer in Rust, written for Aeneas (enums, `Box`, recursion, `u32` comparisons only) |
+| `verification/` | Lean translation of `rust/core` by Charon and Aeneas (`SparqlOptCore/`, generated) and the proof that it computes the reference optimizer (`SparqlOptVerification/`) |
+| `rust/optimizer/` | Crate `sparql-optimizer`: conversion between [`spargebra`](https://crates.io/crates/spargebra) queries and the core, plus WebAssembly bindings. Not verified; tested against a SPARQL engine |
+
+### What is proved
+
+`opt bag N p` is told which variables `N` of the result of `p` are used. For every RDF
+document and every interpretation of the expressions and black boxes in `p` that satisfies
+`Pat.WF` (below), it returns `p'` with
+
+    π_N(⟦p'⟧) = π_N(⟦p⟧)                                   (SparqlAlgebra.Opt.opt_correct)
+
+and `optFull` (`N` = all variables of `p`) returns a pattern with exactly the same results.
+`verification/SparqlOptVerification/Refinement.lean` proves that the Rust functions never
+fail and compute `opt`/`optFull` (`sparql_opt_core.opt_eq`, `opt_full_eq`), and
+`Correctness.lean` combines the two (`sparql_opt_core.opt_correct`, `opt_full_correct`).
+These theorems use only the axioms `propext`, `Classical.choice` and `Quot.sound`.
+
+The rewrites, with the conditions under which they are applied:
+
+* **Drop `A OPTIONAL { B }` to `A`** when every variable of `N` that `B` can bind is certainly
+  bound by `A`. This is a weaker, sound version of `dropUselessOptionals`, which only checks
+  that the optional's variables are not used elsewhere. If `A` can leave a shared variable
+  unbound, the optional can bind it, and the results differ.
+* **Remove a projection `{ SELECT S { A } }`** when every variable of `N` that `A` can bind is
+  in `S`. This covers both cases of `flattenUselessSubqueries` and the "TODO" one, and avoids
+  variable capture: a variable hidden by the subquery stays hidden if a sibling uses it.
+* **Remove an unused `BIND`**, and a `DISTINCT` under a `DISTINCT`.
+
+### Preconditions and modelling assumptions
+
+* **Set semantics.** The proofs are about sets of solutions, i.e. `SELECT DISTINCT`.
+  Dropping an `OPTIONAL` or a `DISTINCT` can change the number of copies of a solution, so
+  `sparql-optimizer` does it only under `DISTINCT`, in `ASK`, in `CONSTRUCT` without blank
+  nodes in the template, or everywhere with the option `set_semantics`. Elsewhere it calls
+  the core with `bag = true`, which only removes projections and `BIND`s. That these keep
+  multiplicities is argued but not formalized. (`query-util.ts` drops optionals of
+  non-`DISTINCT` queries, which can change the number of results.)
+* **Expressions are deterministic and local** (`Interp.ExprOK`): an expression's value
+  depends only on the variables it reads. `EXISTS { P }` reads every variable of `P`. Queries with `RAND()`, `UUID()`, `STRUUID()` or `BNODE()` are not optimized.
+* **Black boxes** (`Interp.LeafOK`): property paths, `VALUES`, `GRAPH`, `SERVICE`,
+  `GROUP BY`, `LIMIT`/`OFFSET`, `REDUCED`, … are leaves with a list of variables they can
+  bind and a list they certainly bind. The glue computes these lists; their correctness is
+  an assumption, as is the correctness of the glue in general. Subpatterns of black boxes
+  are optimized separately with `optFull`.
+* **Blank nodes** in a basic graph pattern are modelled as variables hidden by a projection.
+
+### Building and testing
+
+```bash
+lake build                                       # reference implementation and its proof
+cd verification && lake build                    # refinement proof (needs Aeneas + Mathlib)
+cd rust && cargo test --release                  # differential tests against spareval
+cd rust && cargo build --release --target wasm32-unknown-unknown -p sparql-optimizer --features wasm
+```
+
+`verification/extract.sh` regenerates `verification/SparqlOptCore/` from `rust/core`
+(`--check` verifies that it is up to date); it needs `charon` and `aeneas` built from the
+Aeneas commit pinned in `verification/lakefile.toml`.
+
+The differential tests (`rust/optimizer/tests/differential.rs`) evaluate hand-written and
+random queries before and after optimization on random datasets with
+[`spareval`](https://crates.io/crates/spareval), comparing multisets of solutions (sets with
+`set_semantics`). `RANDOM_QUERIES` and `RANDOM_SEED` set the number of random queries and
+the seed.
+
+From JavaScript (after `wasm-bindgen --target web` or `wasm-pack`):
+
+```js
+import init, { optimize } from "./sparql_optimizer.js";
+await init();
+optimize("SELECT DISTINCT ?x WHERE { ?x a ?c OPTIONAL { ?x ?p ?o } }");
+// "SELECT DISTINCT ?x WHERE { ?x <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?c . }"
+optimize(query, true); // set_semantics: also drop OPTIONALs in queries without DISTINCT
+```

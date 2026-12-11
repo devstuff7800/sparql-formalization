@@ -1,0 +1,27 @@
+[package]
+name = "sparql-optimizer"
+version = "0.1.0"
+edition = "2021"
+description = "SPARQL query optimizer (drops useless OPTIONALs, flattens subqueries) with a formally verified core"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# WebAssembly bindings (`optimize`), for use from JavaScript/TypeScript.
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+sparql-opt-core = { path = "../core", features = ["derive"] }
+spargebra = "0.4"
+wasm-bindgen = { version = "0.2", optional = true }
+
+[dev-dependencies]
+oxrdf = "0.3.6"
+spareval = "0.2.10"
+
+# spargebra depends on `rand` (for fresh blank nodes); on the web, take randomness from JS.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }

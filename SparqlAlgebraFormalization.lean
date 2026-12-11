@@ -10,3 +10,7 @@ import SparqlAlgebraFormalization.Lemma4
 import SparqlAlgebraFormalization.Figure1
 -- Worked rewrites.
 import SparqlAlgebraFormalization.Examples
+-- Verified query optimizer (reference implementation for `rust/core`).
+import SparqlAlgebraFormalization.Optimizer.Semantics
+import SparqlAlgebraFormalization.Optimizer.ProjLemmas
+import SparqlAlgebraFormalization.Optimizer.Optimize

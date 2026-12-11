@@ -1,0 +1,13 @@
+[package]
+name = "sparql-opt-core"
+version = "0.1.0"
+edition = "2021"
+description = "Verified core of the SPARQL query optimizer (translated to Lean by Aeneas)"
+license = "MIT OR Apache-2.0"
+
+[features]
+# Derives `Debug`, `Clone` and `PartialEq`. Off when the crate is translated by Charon/Aeneas,
+# so that the translation only contains the optimizer.
+derive = []
+
+[dependencies]
