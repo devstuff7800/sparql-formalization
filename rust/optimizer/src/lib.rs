@@ -1251,4 +1251,14 @@ mod wasm {
         )
         .map_err(|e| JsError::new(&e))
     }
+
+    /// Parses a SPARQL query and serializes it back without optimizing it, in the same
+    /// form as the output of `optimize` (full IRIs, no prefixes).
+    #[wasm_bindgen(js_name = normalize)]
+    pub fn normalize(query: &str) -> Result<String, JsError> {
+        spargebra::SparqlParser::new()
+            .parse_query(query)
+            .map(|q| q.to_string())
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
 }

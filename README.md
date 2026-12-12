@@ -142,3 +142,15 @@ optimize("SELECT DISTINCT ?x WHERE { ?x a ?c OPTIONAL { ?x ?p ?o } }");
 // "SELECT DISTINCT ?x WHERE { ?x <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?c . }"
 optimize(query, true); // set_semantics: also drop OPTIONALs in queries without DISTINCT
 ```
+
+### Playground
+
+`web/` is a small browser front end (TypeScript, no framework, built with Vite): type a
+query and see the optimized query, optionally as a diff against the parsed input. It needs
+`wasm-pack` and the `wasm32-unknown-unknown` target.
+
+```bash
+cd web && npm install
+npm run dev      # builds the wasm package into web/pkg and starts the dev server
+npm run build    # static site in web/dist
+```

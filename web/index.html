@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SPARQL optimizer playground</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>SPARQL optimizer playground</h1>
+      <p>
+        Drops unused <code>OPTIONAL</code>s, flattens subqueries and removes unused
+        <code>BIND</code>s. The rewriting core is proved correct in Lean and runs here as
+        WebAssembly.
+      </p>
+    </header>
+
+    <div class="toolbar">
+      <label>
+        Example
+        <select id="example">
+          <option value="">Choose…</option>
+        </select>
+      </label>
+      <label title="Assume duplicate results do not matter, as if the query were SELECT DISTINCT. Allows dropping OPTIONALs in every query.">
+        <input type="checkbox" id="set-semantics" /> Set semantics
+      </label>
+      <span class="spacer"></span>
+      <label title="Shorten IRIs with the PREFIX declarations of the input query, write rdf:type as a and typed numbers as plain numbers">
+        <input type="checkbox" id="prefixes" checked /> Short names
+      </label>
+      <label><input type="checkbox" id="pretty" checked /> Indent</label>
+      <label title="Compare the parsed input with the optimized query">
+        <input type="checkbox" id="diff" /> Show diff
+      </label>
+    </div>
+
+    <main>
+      <section class="pane">
+        <div class="pane-head">
+          <h2>Query</h2>
+          <span class="hint">Optimized as you type</span>
+        </div>
+        <textarea id="input" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <p id="note" class="note" hidden></p>
+      </section>
+
+      <section class="pane">
+        <div class="pane-head">
+          <h2>Optimized</h2>
+          <span id="status" class="badge">Loading…</span>
+          <span class="spacer"></span>
+          <button id="copy" type="button" disabled>Copy</button>
+        </div>
+        <pre id="output" class="output" aria-live="polite"></pre>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
