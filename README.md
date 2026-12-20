@@ -53,6 +53,11 @@ These are documented in detail at the top of `Algebra.lean`.
   mappings whose domain is disjoint from that of every mapping in `Ω₂`.
 * **`⟕` is `LeftJoin(Ω₁, Ω₂, true)`.** `OPTIONAL { … FILTER F }` is `LeftJoin(…, F)`, which
   is not the same as `σ_F(Ω₁ ⟕ Ω₂)`.
+* **`LeftJoin` with a condition that raises an error.** The optimizer's semantics
+  (`mLeftJoinP`) keeps the left solution when the condition raises an error for every
+  compatible right solution, as the SPARQL 1.2 draft's `Diff` does and as engines do. The
+  SPARQL 1.1 text of `Diff` drops it. The `OPTIONAL`-dropping rewrite relies on the 1.2
+  reading (`docs/spec-check.md`, item 2).
 * **Filters are two-valued** ([SML10] Def. 10). SPARQL 1.1 (§17.2) makes an unbound variable
   an error, so `¬(?x = c)` with `?x` unbound is *true* here and *error* (the solution is
   dropped) in SPARQL 1.1.

@@ -14,7 +14,7 @@ other part of a query as a black box whose possible and certain variables are kn
 | `join A B`          | `Join`                              | `mJoin` ([SML10] Def. 3)                   |
 | `union A B`         | `Union`                             | `mUnion`                                   |
 | `leftJoin A B none` | `LeftJoin(A, B, true)`              | `mLeftJoin` (`mLeftJoinP_true`)            |
-| `leftJoin A B (some e)` | `LeftJoin(A, B, e)`             | `mLeftJoinP`                               |
+| `leftJoin A B (some e)` | `LeftJoin(A, B, e)` (1.2 `Diff`) | `mLeftJoinP`                              |
 | `minus A B`         | `Minus`                             | `mMinus`                                   |
 | `filter e A`        | `Filter`                            | `mFilter`                                  |
 | `extend v e A`      | `Extend` (`BIND`)                   | `mExtend`                                  |
@@ -58,9 +58,16 @@ variable {Var Term : Type}
 def mFilter (P : Mapping Var Term → Prop) (Ω : MappingSet Var Term) : MappingSet Var Term :=
   fun μ => Ω μ ∧ P μ
 
-/-- SPARQL 1.1 `LeftJoin(Ω₁, Ω₂, P)` (§18.5):
+/-- SPARQL `LeftJoin(Ω₁, Ω₂, P)` (§18.5):
 `{μ₁ ∪ μ₂ | μ₁ ∈ Ω₁, μ₂ ∈ Ω₂, μ₁ ∼ μ₂, P(μ₁ ∪ μ₂)} ∪
- {μ₁ ∈ Ω₁ | for all μ₂ ∈ Ω₂: μ₁ ≁ μ₂ or not P(μ₁ ∪ μ₂)}`. -/
+ {μ₁ ∈ Ω₁ | for all μ₂ ∈ Ω₂: μ₁ ≁ μ₂ or not P(μ₁ ∪ μ₂)}`.
+
+`P` is "the condition is true", so a condition that raises an error counts as not true and
+keeps `μ₁` in the second part. This is the definition of `Diff` in the SPARQL 1.2 draft, and
+what engines such as spareval implement. The SPARQL 1.1 text of `Diff` asks for an effective
+boolean value of *false*, under which such a `μ₁` would be in neither part
+(`docs/spec-check.md`, item 2). Dropping `A OPTIONAL { B FILTER(e) }` is only correct under
+the reading used here. -/
 def mLeftJoinP (P : Mapping Var Term → Prop) (Ω₁ Ω₂ : MappingSet Var Term) :
     MappingSet Var Term :=
   fun μ => (∃ a b, Ω₁ a ∧ Ω₂ b ∧ Compatible a b ∧ P (merge a b) ∧ μ = merge a b) ∨
