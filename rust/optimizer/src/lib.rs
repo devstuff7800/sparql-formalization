@@ -50,11 +50,49 @@ pub fn optimize_str(query: &str, options: Options) -> Result<String, String> {
     Ok(optimize(parsed, options).to_string())
 }
 
+/// Why [`optimize_with_report`] returned a query unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// The query uses `RAND()`, `UUID()`, `STRUUID()`, `BNODE()`, `EXISTS` or `NOT EXISTS`.
+    UnsupportedExpression,
+    /// `DESCRIBE` queries are not optimized.
+    Describe,
+}
+
+/// The result of [`optimize_with_report`].
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// The optimized query, or the original one if `fallback` is set.
+    pub query: Query,
+    /// Why the query was returned unchanged, if it was.
+    pub fallback: Option<Fallback>,
+}
+
 /// Optimizes a parsed query.
 pub fn optimize(query: Query, options: Options) -> Query {
-    if has_unsupported_expression(&query) {
-        return query;
+    optimize_with_report(query, options).query
+}
+
+/// Optimizes a parsed query, and says why it was returned unchanged if it was.
+pub fn optimize_with_report(query: Query, options: Options) -> Report {
+    let fallback = if has_unsupported_expression(&query) {
+        Some(Fallback::UnsupportedExpression)
+    } else if matches!(query, Query::Describe { .. }) {
+        Some(Fallback::Describe)
+    } else {
+        None
+    };
+    if fallback.is_some() {
+        return Report { query, fallback };
     }
+    Report {
+        query: optimize_unchecked(query, options),
+        fallback: None,
+    }
+}
+
+/// Optimizes a query without the checks of [`optimize_with_report`].
+fn optimize_unchecked(query: Query, options: Options) -> Query {
     let shared = Shared::new(&query);
     match query {
         Query::Select {

@@ -7,7 +7,7 @@
 use oxrdf::{Dataset, GraphName, Literal, NamedNode, Quad, Term};
 use spareval::{QueryEvaluator, QueryResults};
 use spargebra::{Query, SparqlParser};
-use sparql_optimizer::{optimize, Options};
+use sparql_optimizer::{optimize, optimize_with_report, Fallback, Options};
 use std::collections::BTreeMap;
 
 const EX: &str = "http://example.com/";
@@ -257,7 +257,9 @@ fn queries_with_exists_are_not_optimized() {
     ] {
         let q = SparqlParser::new().parse_query(q).unwrap();
         for set_semantics in [false, true] {
-            assert_eq!(optimize(q.clone(), Options { set_semantics }), q);
+            let report = optimize_with_report(q.clone(), Options { set_semantics });
+            assert_eq!(report.fallback, Some(Fallback::UnsupportedExpression));
+            assert_eq!(report.query, q);
         }
     }
 }
