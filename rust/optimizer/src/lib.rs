@@ -42,7 +42,7 @@ pub struct Options {
 /// Parses `query`, optimizes it and serializes it back.
 ///
 /// The output uses full IRIs (no prefixes). Queries containing `RAND()`, `UUID()`,
-/// `STRUUID()` or `BNODE()` are returned unchanged.
+/// `STRUUID()`, `BNODE()`, `EXISTS` or `NOT EXISTS` are returned unchanged.
 pub fn optimize_str(query: &str, options: Options) -> Result<String, String> {
     let parsed = spargebra::SparqlParser::new()
         .parse_query(query)
@@ -52,7 +52,7 @@ pub fn optimize_str(query: &str, options: Options) -> Result<String, String> {
 
 /// Optimizes a parsed query.
 pub fn optimize(query: Query, options: Options) -> Query {
-    if has_nondeterministic_function(&query) {
+    if has_unsupported_expression(&query) {
         return query;
     }
     let shared = Shared::new(&query);
@@ -1164,8 +1164,15 @@ fn walk_pattern(
     }
 }
 
-/// Whether the query uses a function whose result is not determined by its arguments.
-fn has_nondeterministic_function(query: &Query) -> bool {
+/// Whether the query contains an expression that the optimizer does not handle:
+///
+/// * a function whose result is not determined by its arguments (`RAND()`, `UUID()`,
+///   `STRUUID()`, `BNODE()`): the optimizer assumes that an expression only depends on the
+///   variables it reads;
+/// * `EXISTS` or `NOT EXISTS`: SPARQL 1.1 defines them by substituting the current solution
+///   into the pattern, which engines interpret differently (see
+///   `docs/decisions/02-expressions-no-exists.md`).
+fn has_unsupported_expression(query: &Query) -> bool {
     let pattern = match query {
         Query::Select { pattern, .. }
         | Query::Construct { pattern, .. }
@@ -1175,13 +1182,13 @@ fn has_nondeterministic_function(query: &Query) -> bool {
     let mut found = false;
     walk_pattern(
         pattern,
-        &mut |e| found |= expression_is_nondeterministic(e),
+        &mut |e| found |= expression_is_unsupported(e),
         &mut |_| {},
     );
     found
 }
 
-fn expression_is_nondeterministic(e: &Expression) -> bool {
+fn expression_is_unsupported(e: &Expression) -> bool {
     match e {
         Expression::NamedNode(_)
         | Expression::Literal(_)
@@ -1198,35 +1205,25 @@ fn expression_is_nondeterministic(e: &Expression) -> bool {
         | Expression::Add(a, b)
         | Expression::Subtract(a, b)
         | Expression::Multiply(a, b)
-        | Expression::Divide(a, b) => {
-            expression_is_nondeterministic(a) || expression_is_nondeterministic(b)
-        }
+        | Expression::Divide(a, b) => expression_is_unsupported(a) || expression_is_unsupported(b),
         Expression::In(a, l) => {
-            expression_is_nondeterministic(a) || l.iter().any(expression_is_nondeterministic)
+            expression_is_unsupported(a) || l.iter().any(expression_is_unsupported)
         }
         Expression::UnaryPlus(a) | Expression::UnaryMinus(a) | Expression::Not(a) => {
-            expression_is_nondeterministic(a)
+            expression_is_unsupported(a)
         }
-        Expression::Exists(p) => {
-            let mut found = false;
-            walk_pattern(
-                p,
-                &mut |e| found |= expression_is_nondeterministic(e),
-                &mut |_| {},
-            );
-            found
-        }
+        Expression::Exists(_) => true,
         Expression::If(a, b, c) => {
-            expression_is_nondeterministic(a)
-                || expression_is_nondeterministic(b)
-                || expression_is_nondeterministic(c)
+            expression_is_unsupported(a)
+                || expression_is_unsupported(b)
+                || expression_is_unsupported(c)
         }
-        Expression::Coalesce(l) => l.iter().any(expression_is_nondeterministic),
+        Expression::Coalesce(l) => l.iter().any(expression_is_unsupported),
         Expression::FunctionCall(f, l) => {
             matches!(
                 f,
                 Function::Rand | Function::Uuid | Function::StrUuid | Function::BNode
-            ) || l.iter().any(expression_is_nondeterministic)
+            ) || l.iter().any(expression_is_unsupported)
         }
     }
 }

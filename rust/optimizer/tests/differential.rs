@@ -185,9 +185,9 @@ const QUERIES: &[&str] = &[
     // ORDER BY on a variable bound by an optional.
     "PREFIX : <http://example.com/>
      SELECT DISTINCT ?x WHERE { ?x :p ?y OPTIONAL { ?x :q ?z } } ORDER BY ?z ?x",
-    // GRAPH, paths, EXISTS.
+    // Paths. (Queries with EXISTS are not optimized: `queries_with_exists_are_not_optimized`.)
     "PREFIX : <http://example.com/>
-     SELECT DISTINCT ?x WHERE { ?x :p+ ?y OPTIONAL { ?y :q ?z } FILTER EXISTS { ?x :r ?w } }",
+     SELECT DISTINCT ?x WHERE { ?x :p+ ?y OPTIONAL { ?y :q ?z } FILTER(?x != :b) }",
     // ASK and CONSTRUCT.
     "PREFIX : <http://example.com/>
      ASK { ?x :p ?y OPTIONAL { ?y :q ?z } }",
@@ -243,6 +243,23 @@ fn optionals_without_distinct_are_kept_by_default() {
     )
     .to_string();
     assert!(!out.contains("?n"), "{out}");
+}
+
+#[test]
+fn queries_with_exists_are_not_optimized() {
+    for q in [
+        "PREFIX : <http://example.com/>
+         SELECT DISTINCT ?x WHERE { ?x :p ?y OPTIONAL { ?x :q ?z } FILTER EXISTS { ?x :r ?w } }",
+        "PREFIX : <http://example.com/>
+         SELECT DISTINCT ?x WHERE { ?x :p ?y OPTIONAL { ?x :q ?z } BIND(NOT EXISTS { ?y :r ?x } AS ?b) }",
+        "PREFIX : <http://example.com/>
+         ASK { { SELECT ?x { ?x :p ?y } } OPTIONAL { ?x :q ?z FILTER NOT EXISTS { ?z :r ?x } } }",
+    ] {
+        let q = SparqlParser::new().parse_query(q).unwrap();
+        for set_semantics in [false, true] {
+            assert_eq!(optimize(q.clone(), Options { set_semantics }), q);
+        }
+    }
 }
 
 #[test]
@@ -325,7 +342,14 @@ impl Gen<'_> {
                     self.rng.pick(CONSTS)
                 ),
                 10 => self.subquery(depth - 1),
-                _ => format!("FILTER EXISTS {{ {} }}", self.triple()),
+                // A property path (queries with EXISTS are not optimized, so the generator
+                // does not produce them).
+                _ => format!(
+                    "{} {}+ {} .",
+                    self.term(),
+                    self.rng.pick(PREDS),
+                    self.term()
+                ),
             };
             parts.push(part);
         }

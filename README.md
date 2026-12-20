@@ -106,7 +106,11 @@ The rewrites, with the conditions under which they are applied:
   multiplicities is argued but not formalized. (`query-util.ts` drops optionals of
   non-`DISTINCT` queries, which can change the number of results.)
 * **Expressions are deterministic and local** (`Interp.ExprOK`): an expression's value
-  depends only on the variables it reads. `EXISTS { P }` reads every variable of `P`. Queries with `RAND()`, `UUID()`, `STRUUID()` or `BNODE()` are not optimized.
+  depends only on the variables it reads. Queries with `RAND()`, `UUID()`, `STRUUID()` or
+  `BNODE()` are not optimized.
+* **No `EXISTS`.** Queries with `EXISTS` or `NOT EXISTS` are not optimized: SPARQL 1.1
+  defines them by substituting the current solution into the pattern, and engines interpret
+  that differently (`docs/decisions/02-expressions-no-exists.md`).
 * **Black boxes** (`Interp.LeafOK`): property paths, `VALUES`, `GRAPH`, `SERVICE`,
   `GROUP BY`, `LIMIT`/`OFFSET`, `REDUCED`, … are leaves with a list of variables they can
   bind and a list they certainly bind. The glue computes these lists; their correctness is
