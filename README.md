@@ -117,6 +117,12 @@ The rewrites, with the conditions under which they are applied:
   an assumption, as is the correctness of the glue in general. Subpatterns of black boxes
   are optimized separately with `optFull`.
 * **Blank nodes** in a basic graph pattern are modelled as variables hidden by a projection.
+* **Printing is checked at run time.** spargebra does not print every pattern faithfully,
+  so the glue rewrites the optimized pattern before printing. `optimize` then prints the
+  result, parses it again and compares it with the optimized query, up to rewrites that keep
+  the meaning (associativity of join, `SELECT *` projections, how spargebra prints
+  `GROUP BY`). If they differ, the original query is returned. `optimize_with_report` says
+  whether and why a query was returned unchanged.
 
 ### Building and testing
 

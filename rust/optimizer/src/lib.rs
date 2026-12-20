@@ -57,6 +57,10 @@ pub enum Fallback {
     UnsupportedExpression,
     /// `DESCRIBE` queries are not optimized.
     Describe,
+    /// spargebra does not print the optimized query faithfully: parsing its printed form
+    /// gives a different query. This is a bug of the optimizer's printing workarounds
+    /// (`canon_select` and the functions it calls), caught at run time.
+    Unprintable,
 }
 
 /// The result of [`optimize_with_report`].
@@ -85,10 +89,370 @@ pub fn optimize_with_report(query: Query, options: Options) -> Report {
     if fallback.is_some() {
         return Report { query, fallback };
     }
+    let optimized = optimize_unchecked(query.clone(), options);
+    if !prints_faithfully(&optimized) {
+        return Report {
+            query,
+            fallback: Some(Fallback::Unprintable),
+        };
+    }
     Report {
-        query: optimize_unchecked(query, options),
+        query: optimized,
         fallback: None,
     }
+}
+
+/// Whether parsing the printed form of `query` gives back a query with the same meaning
+/// and, for `SELECT`, the same result columns.
+///
+/// The comparison is structural, after two rewrites that keep the meaning of a pattern,
+/// applied to both sides. They undo what spargebra's printer does to patterns that it
+/// prints in another, equivalent form:
+///
+/// * A pattern under a solution modifier (`DISTINCT`, …) without a projection, and the
+///   pattern of a `CONSTRUCT` or `ASK` query, are printed as a subquery
+///   `{ SELECT … * WHERE { … } }`, so parsing adds a projection on all in-scope variables
+///   ([`strip_select_star`]).
+/// * `GROUP BY`: each group is printed as a subquery that names its aggregates, so parsing
+///   adds a projection and renaming `BIND`s around it, with fresh aggregate variables
+///   ([`collapse_printed_group`]).
+/// * Joins: the parser groups the elements of a group graph pattern in its own way (e.g. a
+///   property path joins the triples next to it first), so joins are compared up to
+///   associativity, the empty basic graph pattern as unit, and merging adjacent basic graph
+///   patterns ([`flatten_joins`]).
+///
+/// For `SELECT`, the rewrites are not applied to the projection that defines the result
+/// columns, and the columns are compared separately.
+fn prints_faithfully(query: &Query) -> bool {
+    let Ok(reparsed) = spargebra::SparqlParser::new().parse_query(&query.to_string()) else {
+        return false;
+    };
+    if *query == reparsed {
+        return true;
+    }
+    match (query, &reparsed) {
+        (
+            Query::Select {
+                dataset: d1,
+                pattern: p1,
+                base_iri: b1,
+            },
+            Query::Select {
+                dataset: d2,
+                pattern: p2,
+                base_iri: b2,
+            },
+        ) => {
+            d1 == d2
+                && b1 == b2
+                && select_columns(p1) == select_columns(p2)
+                && normalize_select_root(p1.clone()) == normalize_select_root(p2.clone())
+        }
+        (
+            Query::Construct {
+                template: t1,
+                dataset: d1,
+                pattern: p1,
+                base_iri: b1,
+            },
+            Query::Construct {
+                template: t2,
+                dataset: d2,
+                pattern: p2,
+                base_iri: b2,
+            },
+        ) => {
+            t1 == t2
+                && d1 == d2
+                && b1 == b2
+                && normalize_printed(p1.clone()) == normalize_printed(p2.clone())
+        }
+        (
+            Query::Ask {
+                dataset: d1,
+                pattern: p1,
+                base_iri: b1,
+            },
+            Query::Ask {
+                dataset: d2,
+                pattern: p2,
+                base_iri: b2,
+            },
+        ) => d1 == d2 && b1 == b2 && normalize_printed(p1.clone()) == normalize_printed(p2.clone()),
+        _ => false,
+    }
+}
+
+/// The result columns of a `SELECT` pattern: the variables of its outermost projection,
+/// under its solution modifiers.
+fn select_columns(p: &GraphPattern) -> Option<&[Variable]> {
+    match p {
+        GraphPattern::Slice { inner, .. }
+        | GraphPattern::Distinct { inner }
+        | GraphPattern::Reduced { inner }
+        | GraphPattern::OrderBy { inner, .. } => select_columns(inner),
+        GraphPattern::Project { variables, .. } => Some(variables),
+        _ => None,
+    }
+}
+
+/// [`normalize_printed`] below the solution modifiers and the outermost projection of a
+/// `SELECT` pattern, which are kept as they are.
+fn normalize_select_root(p: GraphPattern) -> GraphPattern {
+    match p {
+        GraphPattern::Slice {
+            inner,
+            start,
+            length,
+        } => GraphPattern::Slice {
+            inner: Box::new(normalize_select_root(*inner)),
+            start,
+            length,
+        },
+        GraphPattern::Distinct { inner } => GraphPattern::Distinct {
+            inner: Box::new(normalize_select_root(*inner)),
+        },
+        GraphPattern::Reduced { inner } => GraphPattern::Reduced {
+            inner: Box::new(normalize_select_root(*inner)),
+        },
+        GraphPattern::OrderBy { inner, expression } => GraphPattern::OrderBy {
+            inner: Box::new(normalize_select_root(*inner)),
+            expression,
+        },
+        GraphPattern::Project { inner, variables } => GraphPattern::Project {
+            inner: Box::new(normalize_printed(*inner)),
+            variables,
+        },
+        other => normalize_printed(other),
+    }
+}
+
+/// Rewrites `Project(V, P)` into `P` when `V` is the set of in-scope variables of `P`.
+///
+/// `π_V(P) = P` in that case, because the in-scope variables include every variable that a
+/// solution of `P` can bind (SPARQL 1.1 §18.2.1).
+fn strip_select_star(p: GraphPattern) -> GraphPattern {
+    match p {
+        GraphPattern::Project { inner, variables } => {
+            let in_scope: HashSet<Variable> = in_scope_vars(&inner).into_iter().collect();
+            let projected: HashSet<Variable> = variables.iter().cloned().collect();
+            if in_scope == projected {
+                *inner
+            } else {
+                GraphPattern::Project { inner, variables }
+            }
+        }
+        other => other,
+    }
+}
+
+/// Applies [`flatten_joins`], [`collapse_printed_group`] and [`strip_select_star`]
+/// everywhere in `p`, bottom-up. Expressions are left
+/// as they are: they contain no pattern, because queries with `EXISTS` are not optimized.
+fn normalize_printed(p: GraphPattern) -> GraphPattern {
+    let n = |p: Box<GraphPattern>| Box::new(normalize_printed(*p));
+    let p = match p {
+        GraphPattern::Join { left, right } => GraphPattern::Join {
+            left: n(left),
+            right: n(right),
+        },
+        GraphPattern::LeftJoin {
+            left,
+            right,
+            expression,
+        } => GraphPattern::LeftJoin {
+            left: n(left),
+            right: n(right),
+            expression,
+        },
+        GraphPattern::Union { left, right } => GraphPattern::Union {
+            left: n(left),
+            right: n(right),
+        },
+        GraphPattern::Minus { left, right } => GraphPattern::Minus {
+            left: n(left),
+            right: n(right),
+        },
+        GraphPattern::Filter { expr, inner } => GraphPattern::Filter {
+            expr,
+            inner: n(inner),
+        },
+        GraphPattern::Graph { name, inner } => GraphPattern::Graph {
+            name,
+            inner: n(inner),
+        },
+        GraphPattern::Service {
+            name,
+            inner,
+            silent,
+        } => GraphPattern::Service {
+            name,
+            inner: n(inner),
+            silent,
+        },
+        GraphPattern::Extend {
+            inner,
+            variable,
+            expression,
+        } => GraphPattern::Extend {
+            inner: n(inner),
+            variable,
+            expression,
+        },
+        GraphPattern::OrderBy { inner, expression } => GraphPattern::OrderBy {
+            inner: n(inner),
+            expression,
+        },
+        GraphPattern::Project { inner, variables } => GraphPattern::Project {
+            inner: n(inner),
+            variables,
+        },
+        GraphPattern::Distinct { inner } => GraphPattern::Distinct { inner: n(inner) },
+        GraphPattern::Reduced { inner } => GraphPattern::Reduced { inner: n(inner) },
+        GraphPattern::Slice {
+            inner,
+            start,
+            length,
+        } => GraphPattern::Slice {
+            inner: n(inner),
+            start,
+            length,
+        },
+        GraphPattern::Group {
+            inner,
+            variables,
+            aggregates,
+        } => GraphPattern::Group {
+            inner: n(inner),
+            variables,
+            aggregates,
+        },
+        // BGPs, paths and VALUES have no subpattern. Patterns of SPARQL extensions
+        // (LATERAL) are left as they are.
+        other => other,
+    };
+    strip_select_star(collapse_printed_group(flatten_joins(p)))
+}
+
+/// Rewrites a tree of joins into a left-nested join of its operands, without empty basic
+/// graph patterns, and with adjacent basic graph patterns merged when they share no blank
+/// node.
+///
+/// This keeps the meaning: join is associative and the empty basic graph pattern, whose
+/// only solution is the empty mapping, is its unit (SPARQL 1.1 §18.5 `Join`). Two basic graph
+/// patterns without a common blank node match together exactly when each matches, with the
+/// product of their numbers of blank node instance mappings as multiplicity (§18.3), which
+/// is the multiplicity of their join.
+fn flatten_joins(p: GraphPattern) -> GraphPattern {
+    fn operands(p: GraphPattern, out: &mut Vec<GraphPattern>) {
+        match p {
+            GraphPattern::Join { left, right } => {
+                operands(*left, out);
+                operands(*right, out);
+            }
+            GraphPattern::Bgp { patterns } if patterns.is_empty() => {}
+            other => out.push(other),
+        }
+    }
+    fn blank_nodes(patterns: &[TriplePattern]) -> HashSet<&BlankNode> {
+        let mut out = HashSet::new();
+        for t in patterns {
+            for term in [&t.subject, &t.object] {
+                if let TermPattern::BlankNode(b) = term {
+                    out.insert(b);
+                }
+            }
+        }
+        out
+    }
+    if !matches!(p, GraphPattern::Join { .. }) {
+        return p;
+    }
+    let mut ops = Vec::new();
+    operands(p, &mut ops);
+    let mut merged: Vec<GraphPattern> = Vec::new();
+    for op in ops {
+        if let (Some(GraphPattern::Bgp { patterns: a }), GraphPattern::Bgp { patterns: b }) =
+            (merged.last_mut(), &op)
+        {
+            if blank_nodes(a).is_disjoint(&blank_nodes(b)) {
+                a.extend(b.iter().cloned());
+                continue;
+            }
+        }
+        merged.push(op);
+    }
+    let mut iter = merged.into_iter();
+    let Some(first) = iter.next() else {
+        return GraphPattern::Bgp {
+            patterns: Vec::new(),
+        };
+    };
+    iter.fold(first, |left, right| GraphPattern::Join {
+        left: Box::new(left),
+        right: Box::new(right),
+    })
+}
+
+/// Rewrites `Project(V, Extend(w₁, ?u₁, … Extend(wₙ, ?uₙ, Group(P, K, [(u₁, a₁), …])) …))`
+/// into `Group(P, K, [(w₁, a₁), …])`, when the `Extend`s rename each aggregate variable
+/// `uᵢ` once, to distinct variables `wᵢ` that are not keys or aggregate variables, and
+/// `V = K ∪ {w₁, …}`.
+///
+/// This is how spargebra parses its own printed form of a group. The rewrite keeps the
+/// meaning: a solution of the group binds at most the keys and the aggregate variables;
+/// `Extend(w, ?u)` binds `w` to the value of `u`, and leaves it unbound when `u` is unbound
+/// (SPARQL 1.1 §18.5 `Extend`: an error leaves the solution unchanged); the projection
+/// then removes the `uᵢ`.
+fn collapse_printed_group(p: GraphPattern) -> GraphPattern {
+    let GraphPattern::Project { inner, variables } = p else {
+        return p;
+    };
+    let mut renames: Vec<(&Variable, &Variable)> = Vec::new(); // (wᵢ, uᵢ)
+    let mut cur = &*inner;
+    while let GraphPattern::Extend {
+        inner,
+        variable,
+        expression: Expression::Variable(u),
+    } = cur
+    {
+        renames.push((variable, u));
+        cur = inner;
+    }
+    let collapsed = match cur {
+        GraphPattern::Group {
+            inner: group_inner,
+            variables: keys,
+            aggregates,
+        } => {
+            let agg_vars: HashSet<&Variable> = aggregates.iter().map(|(v, _)| v).collect();
+            let sources: HashSet<&Variable> = renames.iter().map(|(_, u)| *u).collect();
+            let targets: HashSet<&Variable> = renames.iter().map(|(w, _)| *w).collect();
+            let key_set: HashSet<&Variable> = keys.iter().collect();
+            let projected: HashSet<&Variable> = variables.iter().collect();
+            let ok = agg_vars.len() == aggregates.len()
+                && renames.len() == aggregates.len()
+                && sources == agg_vars
+                && targets.len() == renames.len()
+                && targets
+                    .iter()
+                    .all(|w| !key_set.contains(w) && !agg_vars.contains(w))
+                && projected == key_set.union(&targets).copied().collect();
+            ok.then(|| GraphPattern::Group {
+                inner: group_inner.clone(),
+                variables: keys.clone(),
+                aggregates: aggregates
+                    .iter()
+                    .map(|(u, a)| {
+                        let (w, _) = renames.iter().find(|(_, s)| *s == u).expect("renamed");
+                        ((*w).clone(), a.clone())
+                    })
+                    .collect(),
+            })
+        }
+        _ => None,
+    };
+    collapsed.unwrap_or(GraphPattern::Project { inner, variables })
 }
 
 /// Optimizes a query without the checks of [`optimize_with_report`].
@@ -1269,6 +1633,80 @@ fn expression_is_unsupported(e: &Expression) -> bool {
 /* ---------------------------------------------------------------------------------------- */
 /* WebAssembly                                                                              */
 /* ---------------------------------------------------------------------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(q: &str) -> Query {
+        spargebra::SparqlParser::new().parse_query(q).unwrap()
+    }
+
+    fn bgp(s: &str) -> GraphPattern {
+        let Query::Select { pattern, .. } = parse(&format!("SELECT * WHERE {{ {s} }}")) else {
+            unreachable!()
+        };
+        match pattern {
+            GraphPattern::Project { inner, .. } => *inner,
+            p => p,
+        }
+    }
+
+    fn select(pattern: GraphPattern) -> Query {
+        let mut variables = Vec::new();
+        pattern.on_in_scope_variable(|v| push_var(v, &mut variables));
+        Query::Select {
+            dataset: None,
+            pattern: GraphPattern::Project {
+                inner: Box::new(pattern),
+                variables,
+            },
+            base_iri: None,
+        }
+    }
+
+    #[test]
+    fn unfaithful_printing_is_detected() {
+        // `Join(A, Join(LeftJoin(B, C), D))` is printed as `A B OPTIONAL { C } D`, which is
+        // parsed as `Join(LeftJoin(Join(A, B), C), D)`: a different query.
+        let p = GraphPattern::Join {
+            left: Box::new(bgp("?a <http://e/p> ?b")),
+            right: Box::new(GraphPattern::Join {
+                left: Box::new(GraphPattern::LeftJoin {
+                    left: Box::new(bgp("?b <http://e/q> ?c")),
+                    right: Box::new(bgp("?a <http://e/r> ?d")),
+                    expression: None,
+                }),
+                right: Box::new(bgp("?d <http://e/s> ?e")),
+            }),
+        };
+        let q = select(p);
+        assert!(!prints_faithfully(&q), "{q}");
+        // The printing workarounds fix it.
+        let Query::Select { pattern, .. } = q else {
+            unreachable!()
+        };
+        assert!(prints_faithfully(&Query::Select {
+            dataset: None,
+            pattern: canon_select(pattern),
+            base_iri: None,
+        }));
+    }
+
+    #[test]
+    fn parsed_queries_print_faithfully() {
+        for q in [
+            "SELECT ?x (COUNT(*) AS ?c) WHERE { ?x <http://e/p> ?y } GROUP BY ?x HAVING (COUNT(*) > 1)",
+            "SELECT (SUM(?y) * 2 AS ?s) WHERE { ?x <http://e/p> ?y }",
+            "ASK { ?x <http://e/p> ?y OPTIONAL { ?y <http://e/q> ?z } }",
+            "CONSTRUCT { ?x <http://e/p> [] } WHERE { ?x <http://e/p> ?y . ?y <http://e/q>+ ?z }",
+            "SELECT * WHERE { { SELECT DISTINCT * WHERE { ?x <http://e/p> _:b } } ?x <http://e/q> ?y }",
+        ] {
+            let q = parse(q);
+            assert!(prints_faithfully(&q), "{q}");
+        }
+    }
+}
 
 #[cfg(feature = "wasm")]
 mod wasm {

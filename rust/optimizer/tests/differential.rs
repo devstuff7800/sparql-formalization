@@ -87,7 +87,14 @@ fn check(query: &str, rng: &mut Rng, datasets: usize) {
         .parse_query(query)
         .unwrap_or_else(|e| panic!("{e}\n{query}"));
     for set_semantics in [false, true] {
-        let optimized = optimize(parsed.clone(), Options { set_semantics });
+        let report = optimize_with_report(parsed.clone(), Options { set_semantics });
+        // None of the test queries uses a feature that is not optimized, so a fallback is a
+        // failure of the run-time checks.
+        assert_eq!(
+            report.fallback, None,
+            "set_semantics={set_semantics}\nquery:\n{query}"
+        );
+        let optimized = report.query;
         let reparsed = SparqlParser::new()
             .parse_query(&optimized.to_string())
             .unwrap_or_else(|e| panic!("invalid output: {e}\n{query}\n=>\n{optimized}"));
