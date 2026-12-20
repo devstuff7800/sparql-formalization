@@ -39,7 +39,7 @@ At the end of this plan:
 | spargebra parser | trusted: defines what a query means |
 | spargebra ↔ mirror conversion (glue) | unverified, checked at runtime: `from_mirror(to_mirror(q)) == q` |
 | interning tables (IRIs, literals, variables, blank nodes ↔ `u32`) | unverified, covered by the same round trip |
-| spargebra printer | unverified, checked at runtime: the re-parsed output's mirror must equal the core's output |
+| spargebra printer | unverified, checked at runtime: the re-parsed output's mirror must equal the core's output, up to the proved rewrites of `prints_faithfully` |
 | fresh variable names (`__unbound{i}`) | unverified, a few lines (choose a name not in the variable table) |
 | Charon + Aeneas | trusted; CI checks that the extraction is up to date |
 | Everything else | proved in Lean |
@@ -54,6 +54,14 @@ At the end of this plan:
 2. **Output check in the current glue.** After printing, re-parse the result and compare it
    with the pattern that was printed. On a mismatch, return the original query. This
    already makes the `canon_*` code fail safe, before it is moved into the core.
+
+   *Done; finding:* an exact comparison is impossible, even for queries straight from
+   spargebra's parser. The printer prints `GROUP BY` as a subquery with fresh aggregate
+   variables, prints patterns under modifiers and the patterns of `CONSTRUCT`/`ASK` as
+   `SELECT *` subqueries, and the parser groups joins its own way. The check therefore
+   compares up to three rewrites that keep the meaning (`prints_faithfully` in
+   `rust/optimizer/src/lib.rs`). In Phase 2 these rewrites move into the core with the
+   printer workarounds, and are proved there.
 3. **Report fallbacks.** Have `optimize` return whether it optimized or fell back, and why,
    so tests can track how often each check fires.
 4. **Do not optimize queries with `EXISTS`/`NOT EXISTS`**, like queries with `RAND()`
