@@ -125,7 +125,9 @@ cd rust && cargo build --release --target wasm32-unknown-unknown -p sparql-optim
 
 `verification/extract.sh` regenerates `verification/SparqlOptCore/` from `rust/core`
 (`--check` verifies that it is up to date); it needs `charon` and `aeneas` built from the
-Aeneas commit pinned in `verification/lakefile.toml`.
+Aeneas commit pinned in `verification/lakefile.toml`. `verification/install-aeneas.sh DIR`
+downloads them from that commit's nightly release (Linux x86-64) and installs the Rust
+toolchain Charon needs; CI uses it to run `extract.sh --check`.
 
 The differential tests (`rust/optimizer/tests/differential.rs`) evaluate hand-written and
 random queries before and after optimization on random datasets with
